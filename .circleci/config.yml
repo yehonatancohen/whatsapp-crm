@@ -1,0 +1,71 @@
+version: 2.1
+
+jobs:
+  build-and-push:
+    docker:
+      - image: cimg/base:2024.01
+    steps:
+      - checkout
+      - setup_remote_docker:
+          version: "20.10.24"
+          docker_layer_caching: true
+
+      - run:
+          name: Build Docker image
+          command: |
+            docker build \
+              -t $DOCKER_IMAGE:$CIRCLE_SHA1 \
+              -t $DOCKER_IMAGE:latest \
+              ./backend
+
+      - run:
+          name: Push to registry
+          command: |
+            echo "$DOCKER_PASSWORD" | docker login -u "$DOCKER_USERNAME" --password-stdin
+            docker push $DOCKER_IMAGE:$CIRCLE_SHA1
+            docker push $DOCKER_IMAGE:latest
+
+  deploy:
+    docker:
+      - image: cimg/base:2024.01
+    steps:
+      - run:
+          name: Deploy to VM
+          command: |
+            # Write the SSH key to a file
+            echo "$DEPLOY_SSH_KEY" | base64 -d > /tmp/deploy_key
+            chmod 600 /tmp/deploy_key
+
+            ssh -o StrictHostKeyChecking=no \
+                -i /tmp/deploy_key \
+                $DEPLOY_USER@$DEPLOY_HOST \
+                "
+                  docker pull $DOCKER_IMAGE:latest && \
+                  docker stop parties247-backend || true && \
+                  docker rm parties247-backend || true && \
+                  docker run -d \
+                    --name parties247-backend \
+                    --restart unless-stopped \
+                    -p 3001:3001 \
+                    -e PORT=3001 \
+                    -e CORS_ORIGIN=\$CORS_ORIGIN \
+                    -v /opt/parties247/wwebjs_auth:/app/.wwebjs_auth \
+                    $DOCKER_IMAGE:latest
+                "
+
+            # Clean up
+            rm -f /tmp/deploy_key
+
+workflows:
+  build-and-deploy:
+    jobs:
+      - build-and-push:
+          filters:
+            branches:
+              only: main
+      - deploy:
+          requires:
+            - build-and-push
+          filters:
+            branches:
+              only: main
