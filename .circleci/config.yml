@@ -1,89 +1,50 @@
 version: 2.1
 
+orbs:
+  docker: circleci/docker@2.4.0
+
 jobs:
   build-and-push:
     docker:
-      - image: cimg/base:2024.01
+      - image: cimg/base:stable
     steps:
       - checkout
+
       - setup_remote_docker:
-          version: "20.10.24"
           docker_layer_caching: true
 
       - run:
-          name: Build Docker image
+          name: Install QEMU for Multi-Arch Support
+          command: docker run --privileged --rm tonistiigi/binfmt --install all
+
+      - run:
+          name: Install Docker Buildx
           command: |
-            docker build \
-              -t $DOCKER_IMAGE:$CIRCLE_SHA1 \
-              -t $DOCKER_IMAGE:latest \
-              ./backend
+            mkdir -p ~/.docker/cli-plugins
+            curl -L "https://github.com/docker/buildx/releases/download/v0.11.2/buildx-v0.11.2.linux-amd64" -o ~/.docker/cli-plugins/docker-buildx
+            chmod +x ~/.docker/cli-plugins/docker-buildx
+            docker buildx version
 
       - run:
-          name: Push to registry
+          name: Login to Docker Hub
           command: |
-            echo "$DOCKER_PASSWORD" | docker login -u "$DOCKER_USERNAME" --password-stdin
-            docker push $DOCKER_IMAGE:$CIRCLE_SHA1
-            docker push $DOCKER_IMAGE:latest
+            echo "$DOCKERHUB_PASSWORD" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
 
-  deploy:
-    docker:
-      - image: cimg/base:2024.01
-    steps:
       - run:
-          name: Plan a deploy
+          name: Build and Push Docker Image (ARM64)
           command: |
-            circleci run release plan \
-              --environment-name="production" \
-              --component-name="backend" \
-              --target-version="${CIRCLE_SHA1}"
-
-      - run:
-          name: Deploy to VM
-          command: |
-            # Write the SSH key to a file
-            echo "$DEPLOY_SSH_KEY" | base64 -d > /tmp/deploy_key
-            chmod 600 /tmp/deploy_key
-
-            ssh -o StrictHostKeyChecking=no \
-                -i /tmp/deploy_key \
-                $DEPLOY_USER@$DEPLOY_HOST \
-                "
-                  docker pull $DOCKER_IMAGE:latest && \
-                  docker stop parties247-backend || true && \
-                  docker rm parties247-backend || true && \
-                  docker run -d \
-                    --name parties247-backend \
-                    --restart unless-stopped \
-                    -p 3001:3001 \
-                    -e PORT=3001 \
-                    -e CORS_ORIGIN=\$CORS_ORIGIN \
-                    -v /opt/parties247/wwebjs_auth:/app/.wwebjs_auth \
-                    $DOCKER_IMAGE:latest
-                "
-
-            # Clean up
-            rm -f /tmp/deploy_key
-
-      - run:
-          name: Update a deploy to SUCCESS
-          command: circleci run release update --status=SUCCESS 
-          when: on_success 
-
-      - run:
-          name: Update planned deploy to FAILED
-          command: circleci run release update --status=FAILED 
-          when: on_fail
+            docker buildx create --name mybuilder --use
+            
+            docker buildx build \
+              --platform linux/arm64 \
+              -t yehonatancohen/parties247-whatsapp:latest \
+              --push ./backend
 
 workflows:
-  build-and-deploy:
+  version: 2
+  build_pipeline:
     jobs:
       - build-and-push:
-          filters:
-            branches:
-              only: main
-      - deploy:
-          requires:
-            - build-and-push
           filters:
             branches:
               only: main
